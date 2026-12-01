@@ -1,0 +1,64 @@
+name: ZIP entpacken und APK bauen
+
+# Ablauf: ZIP ins Repository hochladen → Actions → diesen Workflow → Run workflow
+on:
+  workflow_dispatch:
+    inputs:
+      zip:
+        description: 'Name der ZIP (leer lassen = höchste Version, z. B. _v2 vor _v1)'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+jobs:
+  bauen:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Repository holen
+        uses: actions/checkout@v4
+
+      - name: ZIP finden und entpacken
+        env:
+          ZIPNAME: ${{ github.event.inputs.zip }}
+        run: |
+          Z="$ZIPNAME"
+          if [ -z "$Z" ]; then Z=$(ls *.zip 2>/dev/null | sort -V | tail -1); fi
+          if [ -z "$Z" ] || [ ! -f "$Z" ]; then echo "Keine ZIP gefunden. Bitte zuerst hochladen."; exit 1; fi
+          echo "Verwende: $Z"
+          rm -rf _zip && unzip -q "$Z" -d _zip
+          S=$(find _zip -name settings.gradle -not -path "*/build/*" | head -1)
+          if [ -z "$S" ]; then echo "In der ZIP fehlt settings.gradle"; exit 1; fi
+          echo "PROJEKT=$(dirname "$S")" >> "$GITHUB_ENV"
+          echo "NAME=$(basename "$Z" .zip)" >> "$GITHUB_ENV"
+
+      - name: Java 17 einrichten
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Gradle 8.9 einrichten
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: APK bauen
+        run: cd "$PROJEKT" && gradle assembleRelease --no-daemon --stacktrace
+
+      - name: APK benennen
+        run: cp "$PROJEKT/app/build/outputs/apk/release/app-release.apk" "$NAME.apk"
+
+      - name: APK als Download (Artifacts)
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.NAME }}
+          path: ${{ env.NAME }}.apk
+
+      - name: APK als Release (direkter Handy-Download)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.NAME }}-build${{ github.run_number }}
+          name: ${{ env.NAME }} (Build ${{ github.run_number }})
+          files: ${{ env.NAME }}.apk
